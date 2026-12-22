@@ -1,0 +1,129 @@
+name: Build APK
+on:
+  workflow_dispatch:
+  push:
+    paths: ['index.html', 'icon.png']
+  workflow_run:
+    workflows: ['Ekstrak ZIP']
+    types: [completed]
+permissions:
+  contents: read
+jobs:
+  apk:
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Siapkan proyek Android
+        run: |
+          test -f index.html || { echo "index.html tidak ada di root"; exit 1; }
+          P=android-build
+          M=$P/app/src/main
+          mkdir -p $M/assets $M/java/com/kirana/kambing $M/res/drawable
+          cp index.html $M/assets/
+          ICON=""
+          if [ -f icon.png ]; then cp icon.png $M/res/drawable/ic_app.png; ICON='android:icon="@drawable/ic_app"'; fi
+
+          cat > $P/settings.gradle <<'X'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          X
+          echo "android.useAndroidX=true" > $P/gradle.properties
+          cat > $P/app/build.gradle <<'X'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+            namespace 'com.kirana.kambing'
+            compileSdk 34
+            defaultConfig {
+              applicationId 'com.kirana.kambing'
+              minSdk 24
+              targetSdk 34
+              versionCode Integer.parseInt(System.getenv('GITHUB_RUN_NUMBER') ?: '1')
+              versionName '1.0'
+            }
+          }
+          dependencies { implementation 'androidx.webkit:webkit:1.11.0' }
+          X
+          cat > $M/AndroidManifest.xml <<X
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <application android:label="Kirana Beternak Kambing" $ICON
+                android:theme="@android:style/Theme.Material.Light.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true"
+                  android:configChanges="orientation|screenSize|keyboardHidden">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          X
+          cat > $M/java/com/kirana/kambing/MainActivity.java <<'X'
+          package com.kirana.kambing;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.webkit.*;
+          import androidx.webkit.WebViewAssetLoader;
+
+          public class MainActivity extends Activity {
+            private WebView web;
+            private ValueCallback<Uri[]> pilihFile;
+
+            @Override protected void onCreate(Bundle b) {
+              super.onCreate(b);
+              web = new WebView(this);
+              setContentView(web);
+              web.getSettings().setJavaScriptEnabled(true);
+              web.getSettings().setDomStorageEnabled(true);
+              final WebViewAssetLoader loader = new WebViewAssetLoader.Builder()
+                  .addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(this)).build();
+              web.setWebViewClient(new WebViewClient() {
+                @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
+                  return loader.shouldInterceptRequest(r.getUrl());
+                }
+                @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                  if ("appassets.androidplatform.net".equals(r.getUrl().getHost())) return false;
+                  try { startActivity(new Intent(Intent.ACTION_VIEW, r.getUrl())); } catch (Exception e) { }
+                  return true;
+                }
+              });
+              web.setWebChromeClient(new WebChromeClient() {
+                @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
+                  if (pilihFile != null) pilihFile.onReceiveValue(null);
+                  pilihFile = cb;
+                  try { startActivityForResult(p.createIntent(), 1); }
+                  catch (Exception e) { pilihFile = null; return false; }
+                  return true;
+                }
+              });
+              web.loadUrl("https://appassets.androidplatform.net/assets/index.html");
+            }
+
+            @Override protected void onActivityResult(int req, int res, Intent data) {
+              if (req == 1 && pilihFile != null) {
+                pilihFile.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(res, data));
+                pilihFile = null;
+              }
+            }
+          }
+          X
+      - name: Build APK
+        run: gradle -p android-build assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kirana-beternak-kambing-apk
+          path: android-build/app/build/outputs/apk/debug/app-debug.apk
