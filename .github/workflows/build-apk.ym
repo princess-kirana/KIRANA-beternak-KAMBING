@@ -2,7 +2,7 @@ name: Build APK
 on:
   workflow_dispatch:
   push:
-    paths: ['index.html', 'icon.png']
+    paths: ['index.html', 'icon.png', 'kambing.mp3']
   workflow_run:
     workflows: ['Ekstrak ZIP']
     types: [completed]
@@ -30,6 +30,7 @@ jobs:
           M=$P/app/src/main
           mkdir -p $M/assets $M/java/com/kirana/kambing $M/res/drawable
           cp index.html $M/assets/
+          if [ -f kambing.mp3 ]; then cp kambing.mp3 $M/assets/; fi
           ICON=""
           if [ -f icon.png ]; then cp icon.png $M/res/drawable/ic_app.png; ICON='android:icon="@drawable/ic_app"'; fi
 
@@ -57,6 +58,8 @@ jobs:
           cat > $M/AndroidManifest.xml <<X
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
             <uses-permission android:name="android.permission.INTERNET"/>
+            <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+            <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
             <application android:label="Kirana Beternak Kambing" $ICON
                 android:theme="@android:style/Theme.Material.Light.NoActionBar">
               <activity android:name=".MainActivity" android:exported="true"
@@ -82,6 +85,7 @@ jobs:
           public class MainActivity extends Activity {
             private WebView web;
             private ValueCallback<Uri[]> pilihFile;
+            private PermissionRequest izinMik;
 
             @Override protected void onCreate(Bundle b) {
               super.onCreate(b);
@@ -102,6 +106,13 @@ jobs:
                 }
               });
               web.setWebChromeClient(new WebChromeClient() {
+                @Override public void onPermissionRequest(PermissionRequest r) {
+                  boolean mik = java.util.Arrays.asList(r.getResources()).contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE);
+                  if (!mik || !"appassets.androidplatform.net".equals(r.getOrigin().getHost())) { r.deny(); return; }
+                  izinMik = r;
+                  if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == 0) beriMik(true);
+                  else requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO}, 2);
+                }
                 @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
                   if (pilihFile != null) pilihFile.onReceiveValue(null);
                   pilihFile = cb;
@@ -111,6 +122,16 @@ jobs:
                 }
               });
               web.loadUrl("https://appassets.androidplatform.net/assets/index.html");
+            }
+
+            private void beriMik(boolean ya) {
+              if (izinMik == null) return;
+              if (ya) izinMik.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE}); else izinMik.deny();
+              izinMik = null;
+            }
+
+            @Override public void onRequestPermissionsResult(int req, String[] p, int[] hasil) {
+              if (req == 2) beriMik(hasil.length > 0 && hasil[0] == 0);
             }
 
             @Override protected void onActivityResult(int req, int res, Intent data) {
